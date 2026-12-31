@@ -141,7 +141,7 @@ index 1927657..5e038dc 100644
  val CastEnabledKey = "castEnabled"
  val CastVolumeStepKey = "castVolumeStep"
 diff --git a/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt b/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
-index 6dd2e45..2ffd120 100644
+index 6dd2e45..087ab86 100644
 --- a/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
 +++ b/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
 @@ -21,6 +21,9 @@ data class SleepTimerState(
@@ -202,16 +202,17 @@ index 6dd2e45..2ffd120 100644
          _state.value =
              SleepTimerState(
                  true,
-@@ -96,6 +119,8 @@ open class SleepTimerController(
+@@ -96,6 +119,9 @@ open class SleepTimerController(
                  fadeOut = fadeOut && _state.value.isFadeOutAvailable,
                  finishCurrentSong = finishCurrentSong,
                  isFadeOutAvailable = _state.value.isFadeOutAvailable,
 +                lockMediaButtons = lockMediaButtons,
 +                isMediaButtonLockAvailable = isMediaButtonLockAvailable,
++                isMediaButtonsLocked = _state.value.isMediaButtonsLocked,
              )
          timerJob =
              scope.launch {
-@@ -105,10 +130,14 @@ open class SleepTimerController(
+@@ -105,10 +131,14 @@ open class SleepTimerController(
                      if (!finishCurrentSong) updateFade(remainingMs)
                      if (remainingMs == 0L) {
                          if (finishCurrentSong) {
@@ -229,7 +230,7 @@ index 6dd2e45..2ffd120 100644
                          }
                          break
                      }
-@@ -130,7 +159,8 @@ open class SleepTimerController(
+@@ -130,7 +160,8 @@ open class SleepTimerController(
      fun stopAtEndOfPlaylist(fadeOut: Boolean) {
          cancel()
          if (!player.isAvailable) return
@@ -239,7 +240,7 @@ index 6dd2e45..2ffd120 100644
          playlistJob =
              scope.launch {
                  // Songs added or removed while waiting or on the last song move the end, so arm and disarm as the queue changes.
-@@ -146,9 +176,10 @@ open class SleepTimerController(
+@@ -146,9 +177,10 @@ open class SleepTimerController(
                                  fadeOut,
                                  stopAtEndOfPlaylist = true,
                                  cancelTransition = armed == null || key == previousKey,
@@ -251,7 +252,7 @@ index 6dd2e45..2ffd120 100644
                          }
                          armed = atEnd
                      }
-@@ -157,7 +188,10 @@ open class SleepTimerController(
+@@ -157,7 +189,10 @@ open class SleepTimerController(
              }
      }
  
@@ -263,12 +264,13 @@ index 6dd2e45..2ffd120 100644
          resetTimer()
          _state.value =
              SleepTimerState(
-@@ -165,23 +199,35 @@ open class SleepTimerController(
+@@ -165,23 +200,36 @@ open class SleepTimerController(
                  fadeOut = fadeOut && _state.value.isFadeOutAvailable,
                  isFadeOutAvailable = _state.value.isFadeOutAvailable,
                  stopAtEndOfPlaylist = true,
 +                lockMediaButtons = lockMediaButtons,
 +                isMediaButtonLockAvailable = isMediaButtonLockAvailable,
++                isMediaButtonsLocked = _state.value.isMediaButtonsLocked,
              )
      }
  
@@ -295,30 +297,31 @@ index 6dd2e45..2ffd120 100644
          if (cancelTransition) player.cancelCrossfadeTransition()
 -        if (!player.isAvailable) return
 +        if (!player.isAvailable) {
-+            clearTimerState(isMediaButtonsLocked = false)
++            clearTimerState(isMediaButtonsLocked = _state.value.isMediaButtonsLocked)
 +            return
 +        }
          val remainingMs = currentTrackRemainingMs()
          fadeDurationMs = remainingMs?.coerceIn(1L, FADE_DURATION_MS)
          player.pauseAtEndOfMediaItems = true
-@@ -194,6 +240,8 @@ open class SleepTimerController(
+@@ -194,6 +242,9 @@ open class SleepTimerController(
                  fadeOut && _state.value.isFadeOutAvailable,
                  isFadeOutAvailable = _state.value.isFadeOutAvailable,
                  stopAtEndOfPlaylist = stopAtEndOfPlaylist,
 +                lockMediaButtons = lockMediaButtons,
 +                isMediaButtonLockAvailable = isMediaButtonLockAvailable,
++                isMediaButtonsLocked = _state.value.isMediaButtonsLocked,
              )
          timerJob =
              scope.launch {
-@@ -206,16 +254,38 @@ open class SleepTimerController(
+@@ -206,16 +257,38 @@ open class SleepTimerController(
      }
  
      fun cancel() {
-+        clearTimerState(isMediaButtonsLocked = false)
++        clearTimerState(isMediaButtonsLocked = _state.value.isMediaButtonsLocked)
 +    }
 +
 +    private fun expireTimer() {
-+        val lock = _state.value.lockMediaButtons
++        val lock = _state.value.lockMediaButtons || _state.value.isMediaButtonsLocked
 +        if (lock && !_state.value.isMediaButtonsLocked) {
 +            _state.value = _state.value.copy(isMediaButtonsLocked = true)
 +            onMediaButtonsLockedChanged(true)
