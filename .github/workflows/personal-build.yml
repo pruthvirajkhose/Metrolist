@@ -1,0 +1,196 @@
+name: Personal Metrolist Build
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Official Metrolist release tag to build (leave empty for latest stable)'
+        required: false
+        default: ''
+      force:
+        description: 'Rebuild even if release already exists on fork'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      UPSTREAM_REPO: MetrolistGroup/Metrolist
+      FORK_REPO: ${{ github.repository }}
+    steps:
+      - name: Check latest upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE_BUILD: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Target release tag: $tag"
+
+          if [[ "$FORCE_BUILD" != "true" ]] && gh api "repos/${FORK_REPO}/releases/tags/${tag}" >/dev/null 2>&1; then
+            echo "Release $tag already exists on $FORK_REPO. Skipping build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout personal branch (patches)
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: personal
+          path: personal-config
+
+      - name: Checkout upstream Metrolist release
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ steps.check.outputs.tag }}
+          submodules: recursive
+          path: upstream
+
+      - name: Apply personal feature patch and updater redirect
+        if: steps.check.outputs.skip != 'true'
+        env:
+          TARGET_TAG: ${{ steps.check.outputs.tag }}
+          FORK_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd upstream
+
+          main_patch="$GITHUB_WORKSPACE/personal-config/personal/patches/0001-sleep-timer-lock-media-buttons.patch"
+          v1421_patch="$GITHUB_WORKSPACE/personal-config/personal/patches/0001-sleep-timer-lock-media-buttons-v14.2.1.patch"
+
+          if git apply --check "$main_patch" 2>/dev/null; then
+            echo "Applying main patch: $main_patch"
+            git apply "$main_patch"
+          elif [[ "$TARGET_TAG" == "v14.2.1" ]] && git apply --check "$v1421_patch" 2>/dev/null; then
+            echo "Applying v14.2.1 patch: $v1421_patch"
+            git apply "$v1421_patch"
+          else
+            echo "::error::Failed to apply sleep-timer earbud-lock patch onto $TARGET_TAG. Update personal/patches/ before building."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          fork = os.environ["FORK_REPO"]
+          replacements = [
+              (
+                  Path("shared/src/commonMain/kotlin/com/metrolist/shared/update/LatestRelease.kt"),
+                  'const val LATEST_RELEASE_URL = "https://api.github.com/repos/MetrolistGroup/Metrolist/releases/latest"',
+                  f'const val LATEST_RELEASE_URL = "https://api.github.com/repos/{fork}/releases/latest"',
+              ),
+              (
+                  Path("androidApp/src/main/kotlin/com/metrolist/android/update/AppUpdateManager.kt"),
+                  'private const val RELEASES_URL = "https://api.github.com/repos/MetrolistGroup/Metrolist/releases?per_page=50"',
+                  f'private const val RELEASES_URL = "https://api.github.com/repos/{fork}/releases?per_page=50"',
+              ),
+              (
+                  Path("androidApp/src/main/kotlin/com/metrolist/android/update/AppUpdateManager.kt"),
+                  'private const val NIGHTLY_RELEASE_URL = "https://api.github.com/repos/MetrolistGroup/Metrolist/releases/tags/$NIGHTLY_TAG"',
+                  f'private const val NIGHTLY_RELEASE_URL = "https://api.github.com/repos/{fork}/releases/tags/$NIGHTLY_TAG"',
+              ),
+          ]
+          for path, old, new in replacements:
+              text = path.read_text(encoding="utf-8")
+              count = text.count(old)
+              assert count == 1, f"Expected 1 occurrence of {old!r} in {path}, found {count}"
+              path.write_text(text.replace(old, new, 1), encoding="utf-8")
+          print(f"Redirected all 3 updater URLs to {fork}")
+          PY
+
+          git diff --stat
+
+      - name: Set up pinned JDK 25
+        if: steps.check.outputs.skip != 'true'
+        uses: ./upstream/.github/actions/setup-jdk
+
+      - name: Set up Android SDK, NDK, and CMake
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "ndk;30.0.16248370" "cmake;4.1.2"
+          echo "sdk.dir=$sdk" > upstream/local.properties
+
+      - name: Cache Gradle dependencies
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-personal-${{ runner.os }}-${{ hashFiles('upstream/gradle/libs.versions.toml', 'upstream/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-personal-${{ runner.os }}-
+
+      - name: Decode signing keystore
+        if: steps.check.outputs.skip != 'true'
+        env:
+          PERSONAL_KEYSTORE_BASE64: ${{ secrets.PERSONAL_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PERSONAL_KEYSTORE_BASE64" ]]; then
+            echo "::error::PERSONAL_KEYSTORE_BASE64 secret is missing"
+            exit 1
+          fi
+          printf '%s' "$PERSONAL_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/personal.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/personal.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed standardRelease APK
+        if: steps.check.outputs.skip != 'true'
+        working-directory: upstream
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.PERSONAL_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PERSONAL_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.PERSONAL_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :androidApp:assembleStandardRelease --no-daemon --console=plain
+          apk="$(find androidApp/build/outputs/apk/standard/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          test -n "$apk"
+          cp "$apk" "$GITHUB_WORKSPACE/Metrolist.apk"
+          ls -lh "$GITHUB_WORKSPACE/Metrolist.apk"
+
+      - name: Clean up signing keystore
+        if: always() && steps.check.outputs.skip != 'true'
+        run: rm -f "$RUNNER_TEMP/personal.jks"
+
+      - name: Publish personal GitHub Release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes="Personal build of Metrolist ${TAG} with the sleep timer earbud-button lock patch and updater redirected to ${FORK_REPO}."
+          if gh release view "$TAG" --repo "$FORK_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$GITHUB_WORKSPACE/Metrolist.apk" --repo "$FORK_REPO" --clobber
+            gh release edit "$TAG" --repo "$FORK_REPO" --notes "$notes"
+          else
+            gh release create "$TAG" "$GITHUB_WORKSPACE/Metrolist.apk" \
+              --repo "$FORK_REPO" \
+              --title "Metrolist ${TAG} (Personal)" \
+              --notes "$notes"
+          fi
