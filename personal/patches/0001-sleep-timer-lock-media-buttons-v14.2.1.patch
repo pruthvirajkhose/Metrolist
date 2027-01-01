@@ -141,7 +141,7 @@ index 1927657..5e038dc 100644
  val CastEnabledKey = "castEnabled"
  val CastVolumeStepKey = "castVolumeStep"
 diff --git a/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt b/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
-index 6dd2e45..087ab86 100644
+index 6dd2e45..6494a41 100644
 --- a/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
 +++ b/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
 @@ -21,6 +21,9 @@ data class SleepTimerState(
@@ -212,11 +212,13 @@ index 6dd2e45..087ab86 100644
              )
          timerJob =
              scope.launch {
-@@ -105,10 +131,14 @@ open class SleepTimerController(
+@@ -104,11 +130,15 @@ open class SleepTimerController(
+                     _state.value = _state.value.copy(remainingMs = remainingMs)
                      if (!finishCurrentSong) updateFade(remainingMs)
                      if (remainingMs == 0L) {
-                         if (finishCurrentSong) {
+-                        if (finishCurrentSong) {
 -                            stopAfterCurrentSong(_state.value.fadeOut)
++                        if (finishCurrentSong && player.isAvailable) {
 +                            armStopAfterCurrentSong(
 +                                fadeOut = _state.value.fadeOut,
 +                                stopAtEndOfPlaylist = false,
