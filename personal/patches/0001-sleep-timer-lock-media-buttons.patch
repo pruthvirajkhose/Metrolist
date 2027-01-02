@@ -1,5 +1,5 @@
 diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
-index 0c53e25..2cc49f9 100644
+index 0c53e25..d862191 100644
 --- a/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
 +++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
 @@ -622,7 +622,8 @@ class MusicService :
@@ -12,17 +12,7 @@ index 0c53e25..2cc49f9 100644
  
      private fun BluetoothResume.isCurrent() =
          canResumeOnBluetoothConnect() && player.latestQueuePlaybackRequestId == requestId &&
-@@ -819,6 +820,9 @@ class MusicService :
-                 },
-                 onQueueCleared = ::clearPersistedPlaybackState,
-                 onExplicitPlay = {
-+                    if (::sleepTimerController.isInitialized) {
-+                        sleepTimerController.unlockMediaButtons()
-+                    }
-                     Settings.shared.pendingContinuePlayback = false
-                     playingAtStop = null
-                 },
-@@ -887,6 +891,10 @@ class MusicService :
+@@ -887,6 +888,10 @@ class MusicService :
                          transitions.cancelNextTrackPreload()
                      },
                  elapsedRealtimeMs = SystemClock::elapsedRealtime,
@@ -33,11 +23,14 @@ index 0c53e25..2cc49f9 100644
              )
          player.startPreloadedNextAtEof = { completedInstance ->
              if (!sleepTimerController.isStopAfterCurrentSong) queueCoordinator.tryStartPreloadedNextAtEof(completedInstance)
-@@ -4255,6 +4263,9 @@ class MusicService :
+@@ -4255,6 +4260,12 @@ class MusicService :
                  (media3Player as? MediaSessionPlayer)?.clearCurrentSong()
                  return true
              }
-+            if (sleepTimerController.isMediaButtonsLocked && isLockedMediaButtonIntent(intent)) {
++            if (sleepTimerController.isMediaButtonsLocked &&
++                !session.isMediaNotificationController(controllerInfo) &&
++                isLockedMediaButtonIntent(intent)
++            ) {
 +                return true
 +            }
              return super.onMediaButtonEvent(session, controllerInfo, intent)
@@ -91,10 +84,28 @@ index 1b2fe15..cf6a036 100644
  internal fun requiresPlaybackForegroundStart(intent: Intent?): Boolean =
      intent != null &&
 diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt
-index f549693..836f87c 100644
+index f549693..bce70cd 100644
 --- a/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt
 +++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt
-@@ -1265,6 +1265,7 @@ class PlayerConnection(
+@@ -1206,6 +1206,8 @@ class PlayerConnection(
+             )
+             return
+         }
++        val shouldPlay = startPlaying ?: localSongChangeStartsPlayback()
++        if (shouldPlay) musicService?.sleepTimerController?.unlockMediaButtons()
+         musicService?.playQueue(
+             songs,
+             startIndex,
+@@ -1214,7 +1216,7 @@ class PlayerConnection(
+             shuffleModeEnabled = shuffleModeEnabled,
+             playlistPage = playlistPage,
+             songsOnly = songsOnly,
+-            startPlaying = startPlaying ?: localSongChangeStartsPlayback(),
++            startPlaying = shouldPlay,
+             mixingOrigin = mixingOrigin,
+             startVideo = startVideo,
+             castAutoplay = startPlaying,
+@@ -1265,6 +1267,7 @@ class PlayerConnection(
          if (AndroidListenTogetherManager.isGuestPlaybackLocked) return
          if (AndroidDeviceConnect.intercept(DcPlaybackCommand(DcPlaybackAction.PLAY), expectedQueue = _queueSnapshot.value)) return
          val service = musicService ?: return
@@ -102,7 +113,7 @@ index f549693..836f87c 100644
          if (_castState.value.isConnected) {
              if (!_castState.value.isPlaying) service.toggleCastPlayback()
          } else if (!service.player.wantsPlayback && !service.player.retryPendingQueuePlayback()) {
-@@ -1358,6 +1359,7 @@ class PlayerConnection(
+@@ -1358,6 +1361,7 @@ class PlayerConnection(
          val playing = requested ?: !current
          val action = if (playing) DcPlaybackAction.PLAY else DcPlaybackAction.PAUSE
          if (AndroidDeviceConnect.intercept(DcPlaybackCommand(action), expectedQueue = _queueSnapshot.value)) return
@@ -110,6 +121,62 @@ index f549693..836f87c 100644
          if (casting.isConnected) {
              service.setCastPlayback(playing)
          } else if (!playing) {
+@@ -1471,6 +1475,7 @@ class PlayerConnection(
+         if (deferUntilConnected { skipToNextInternal(local) }) return
+         val player = musicService?.player ?: return
+         val resumePlayback = if (local && !_castState.value.isConnected) localSongChangeStartsPlayback() else player.wantsPlayback
++        if (local && resumePlayback) musicService?.sleepTimerController?.unlockMediaButtons()
+         if (musicService?.extendPlaylistBeforeSkip(resumePlayback) == true) return
+         val mode = _repeatMode.value
+         val index = player.currentMediaItemIndex.value
+@@ -1495,9 +1500,11 @@ class PlayerConnection(
+             if (AndroidDeviceConnect.interceptPreviousEpisode(index, queue)) return
+             val player = musicService?.player ?: return
+             if (player.queueSnapshot() != queue) return
++            val resumePlayback = if (_castState.value.isConnected) player.wantsPlayback else localSongChangeStartsPlayback()
++            if (resumePlayback) musicService?.sleepTimerController?.unlockMediaButtons()
+             player.skipToQueueItem(
+                 index,
+-                resumePlayback = if (_castState.value.isConnected) player.wantsPlayback else localSongChangeStartsPlayback(),
++                resumePlayback = resumePlayback,
+                 backward = index != queue.currentIndex,
+             )
+             return
+@@ -1509,9 +1516,11 @@ class PlayerConnection(
+     private fun skipToPreviousInternal(local: Boolean = false) {
+         if (deferUntilConnected { skipToPreviousInternal(local) }) return
+         val player = musicService?.player ?: return
++        val resumePlayback = if (local && !_castState.value.isConnected) localSongChangeStartsPlayback() else player.wantsPlayback
++        if (local && resumePlayback) musicService?.sleepTimerController?.unlockMediaButtons()
+         player.skipToPrevious(
+             repeatAll = _repeatMode.value == Player.REPEAT_MODE_ALL,
+-            resumePlayback = if (local && !_castState.value.isConnected) localSongChangeStartsPlayback() else player.wantsPlayback,
++            resumePlayback = resumePlayback,
+         )
+     }
+ 
+@@ -1561,7 +1570,9 @@ class PlayerConnection(
+             return
+         }
+         if (toIndex >= 0 && toIndex != index) player.moveQueueItem(index, toIndex)
+-        player.skipToQueueItem(if (toIndex >= 0) toIndex else index, resumePlayback = localSongChangeStartsPlayback())
++        val resumePlayback = localSongChangeStartsPlayback()
++        if (resumePlayback) musicService?.sleepTimerController?.unlockMediaButtons()
++        player.skipToQueueItem(if (toIndex >= 0) toIndex else index, resumePlayback = resumePlayback)
+     }
+ 
+     override fun skipToQueueEntry(
+@@ -1594,7 +1605,9 @@ class PlayerConnection(
+             return
+         }
+         if (updatedSong != null) player.moveQueueItem(index, targetIndex, updatedSong)
+-        player.skipToQueueItem(targetIndex, resumePlayback = localSongChangeStartsPlayback(), backward = backward)
++        val resumePlayback = localSongChangeStartsPlayback()
++        if (resumePlayback) musicService?.sleepTimerController?.unlockMediaButtons()
++        player.skipToQueueItem(targetIndex, resumePlayback = resumePlayback, backward = backward)
+     }
+ 
+     fun setPlaybackPitch(pitch: Float) {
 diff --git a/shared/src/commonMain/composeResources/values/strings.xml b/shared/src/commonMain/composeResources/values/strings.xml
 index 0ec410a..70be192 100644
 --- a/shared/src/commonMain/composeResources/values/strings.xml
