@@ -84,10 +84,39 @@ index 1b2fe15..cf6a036 100644
  internal fun requiresPlaybackForegroundStart(intent: Intent?): Boolean =
      intent != null &&
 diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt
-index f549693..bce70cd 100644
+index f549693..f6adc1f 100644
 --- a/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt
 +++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/PlayerConnection.kt
-@@ -1206,6 +1206,8 @@ class PlayerConnection(
+@@ -888,11 +888,13 @@ class PlayerConnection(
+         startPositionMs: Long = 0L,
+         startVideo: Boolean = false,
+     ) {
++        val startPlaying = localSongChangeStartsPlayback()
++        if (startPlaying) musicService?.sleepTimerController?.unlockMediaButtons()
+         if (url.isBlank() && song.startsRadio) {
+             musicService?.playSongRadio(
+                 song,
+                 startPositionMs = startPositionMs,
+-                startPlaying = localSongChangeStartsPlayback(),
++                startPlaying = startPlaying,
+                 startVideo = startVideo,
+             )
+         } else if (url.isBlank()) {
+@@ -900,11 +902,11 @@ class PlayerConnection(
+                 listOf(song),
+                 finite = true,
+                 startPositionMs = startPositionMs,
+-                startPlaying = localSongChangeStartsPlayback(),
++                startPlaying = startPlaying,
+                 startVideo = startVideo,
+             )
+         } else {
+-            musicService?.player?.play(song, url, startPlaying = localSongChangeStartsPlayback())
++            musicService?.player?.play(song, url, startPlaying = startPlaying)
+         }
+     }
+ 
+@@ -1206,6 +1208,8 @@ class PlayerConnection(
              )
              return
          }
@@ -96,7 +125,7 @@ index f549693..bce70cd 100644
          musicService?.playQueue(
              songs,
              startIndex,
-@@ -1214,7 +1216,7 @@ class PlayerConnection(
+@@ -1214,7 +1218,7 @@ class PlayerConnection(
              shuffleModeEnabled = shuffleModeEnabled,
              playlistPage = playlistPage,
              songsOnly = songsOnly,
@@ -105,7 +134,7 @@ index f549693..bce70cd 100644
              mixingOrigin = mixingOrigin,
              startVideo = startVideo,
              castAutoplay = startPlaying,
-@@ -1265,6 +1267,7 @@ class PlayerConnection(
+@@ -1265,6 +1269,7 @@ class PlayerConnection(
          if (AndroidListenTogetherManager.isGuestPlaybackLocked) return
          if (AndroidDeviceConnect.intercept(DcPlaybackCommand(DcPlaybackAction.PLAY), expectedQueue = _queueSnapshot.value)) return
          val service = musicService ?: return
@@ -113,7 +142,7 @@ index f549693..bce70cd 100644
          if (_castState.value.isConnected) {
              if (!_castState.value.isPlaying) service.toggleCastPlayback()
          } else if (!service.player.wantsPlayback && !service.player.retryPendingQueuePlayback()) {
-@@ -1358,6 +1361,7 @@ class PlayerConnection(
+@@ -1358,6 +1363,7 @@ class PlayerConnection(
          val playing = requested ?: !current
          val action = if (playing) DcPlaybackAction.PLAY else DcPlaybackAction.PAUSE
          if (AndroidDeviceConnect.intercept(DcPlaybackCommand(action), expectedQueue = _queueSnapshot.value)) return
@@ -121,7 +150,7 @@ index f549693..bce70cd 100644
          if (casting.isConnected) {
              service.setCastPlayback(playing)
          } else if (!playing) {
-@@ -1471,6 +1475,7 @@ class PlayerConnection(
+@@ -1471,6 +1477,7 @@ class PlayerConnection(
          if (deferUntilConnected { skipToNextInternal(local) }) return
          val player = musicService?.player ?: return
          val resumePlayback = if (local && !_castState.value.isConnected) localSongChangeStartsPlayback() else player.wantsPlayback
@@ -129,7 +158,7 @@ index f549693..bce70cd 100644
          if (musicService?.extendPlaylistBeforeSkip(resumePlayback) == true) return
          val mode = _repeatMode.value
          val index = player.currentMediaItemIndex.value
-@@ -1495,9 +1500,11 @@ class PlayerConnection(
+@@ -1495,9 +1502,11 @@ class PlayerConnection(
              if (AndroidDeviceConnect.interceptPreviousEpisode(index, queue)) return
              val player = musicService?.player ?: return
              if (player.queueSnapshot() != queue) return
@@ -142,7 +171,7 @@ index f549693..bce70cd 100644
                  backward = index != queue.currentIndex,
              )
              return
-@@ -1509,9 +1516,11 @@ class PlayerConnection(
+@@ -1509,9 +1518,11 @@ class PlayerConnection(
      private fun skipToPreviousInternal(local: Boolean = false) {
          if (deferUntilConnected { skipToPreviousInternal(local) }) return
          val player = musicService?.player ?: return
@@ -155,7 +184,7 @@ index f549693..bce70cd 100644
          )
      }
  
-@@ -1561,7 +1570,9 @@ class PlayerConnection(
+@@ -1561,7 +1572,9 @@ class PlayerConnection(
              return
          }
          if (toIndex >= 0 && toIndex != index) player.moveQueueItem(index, toIndex)
@@ -166,7 +195,7 @@ index f549693..bce70cd 100644
      }
  
      override fun skipToQueueEntry(
-@@ -1594,7 +1605,9 @@ class PlayerConnection(
+@@ -1594,7 +1607,9 @@ class PlayerConnection(
              return
          }
          if (updatedSong != null) player.moveQueueItem(index, targetIndex, updatedSong)
@@ -177,6 +206,17 @@ index f549693..bce70cd 100644
      }
  
      fun setPlaybackPitch(pitch: Float) {
+@@ -1680,7 +1695,9 @@ class PlayerConnection(
+             if (AndroidListenTogetherManager.isGuestPlaybackLocked) {
+                 listenTogetherPlaybackRequestsState.tryEmit(ListenTogetherPlaybackRequest(song = song))
+             } else {
+-                musicService?.playMix(song, startPlaying = localSongChangeStartsPlayback())
++                val startPlaying = localSongChangeStartsPlayback()
++                if (startPlaying) musicService?.sleepTimerController?.unlockMediaButtons()
++                musicService?.playMix(song, startPlaying = startPlaying)
+             }
+         }
+     }
 diff --git a/shared/src/commonMain/composeResources/values/strings.xml b/shared/src/commonMain/composeResources/values/strings.xml
 index 0ec410a..70be192 100644
 --- a/shared/src/commonMain/composeResources/values/strings.xml
