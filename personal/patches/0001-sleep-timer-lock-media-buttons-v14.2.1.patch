@@ -1,5 +1,5 @@
 diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
-index d91c7a4..05b8735 100644
+index d91c7a4..0320a2f 100644
 --- a/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
 +++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
 @@ -611,7 +611,8 @@ class MusicService :
@@ -23,20 +23,62 @@ index d91c7a4..05b8735 100644
              )
          player.startPreloadedNextAtEof = { completedInstance ->
              if (!sleepTimerController.isStopAfterCurrentSong) queueCoordinator.tryStartPreloadedNextAtEof(completedInstance)
-@@ -4138,6 +4143,12 @@ class MusicService :
+@@ -3283,7 +3288,12 @@ class MusicService :
+         if (intent?.getStringExtra(EXTRA_WIDGET_COMMAND_TOKEN) == WIDGET_COMMAND_TOKEN) {
+             when (intent.action) {
+                 MusicWidgetReceiver.ACTION_PLAY_PAUSE -> {
+-                    if (media3Player?.playWhenReady == true) media3Player?.pause() else media3Player?.play()
++                    if (media3Player?.playWhenReady == true) {
++                        media3Player?.pause()
++                    } else {
++                        sleepTimerController.unlockMediaButtons()
++                        media3Player?.play()
++                    }
+                 }
+ 
+                 MusicWidgetReceiver.ACTION_LIKE -> {
+@@ -3291,10 +3301,12 @@ class MusicService :
+                 }
+ 
+                 MusicWidgetReceiver.ACTION_NEXT -> {
++                    sleepTimerController.unlockMediaButtons()
+                     media3Player?.seekToNext()
+                 }
+ 
+                 MusicWidgetReceiver.ACTION_PREVIOUS -> {
++                    sleepTimerController.unlockMediaButtons()
+                     media3Player?.seekToPrevious()
+                 }
+             }
+@@ -4138,6 +4150,13 @@ class MusicService :
                  (media3Player as? MediaSessionPlayer)?.clearCurrentSong()
                  return true
              }
-+            if (sleepTimerController.isMediaButtonsLocked &&
-+                !session.isMediaNotificationController(controllerInfo) &&
-+                isLockedMediaButtonIntent(intent)
-+            ) {
-+                return true
++            if (sleepTimerController.isMediaButtonsLocked && isLockedMediaButtonIntent(intent)) {
++                if (session.isMediaNotificationController(controllerInfo)) {
++                    sleepTimerController.unlockMediaButtons()
++                } else {
++                    return true
++                }
 +            }
              return super.onMediaButtonEvent(session, controllerInfo, intent)
          }
  
-@@ -4515,6 +4526,9 @@ class MusicService :
+@@ -4238,6 +4257,13 @@ class MusicService :
+             if (AndroidListenTogetherManager.isGuestPlaybackLocked && isGuestRestrictedPlayerCommand(playerCommand)) {
+                 return SessionError.ERROR_PERMISSION_DENIED
+             }
++            if (sleepTimerController.isMediaButtonsLocked && isLockedPlayerCommand(playerCommand, player.wantsPlayback)) {
++                if (session.isMediaNotificationController(controller)) {
++                    sleepTimerController.unlockMediaButtons()
++                } else {
++                    return SessionError.ERROR_PERMISSION_DENIED
++                }
++            }
+             if (playerCommand in
+                 setOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS)
+             ) {
+@@ -4515,6 +4541,9 @@ class MusicService :
              controller: MediaSession.ControllerInfo,
              isForPlayback: Boolean,
          ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
@@ -46,8 +88,18 @@ index d91c7a4..05b8735 100644
              val generation = if (isForPlayback) PlaybackSelections.reserve() else null
              return serviceScope.future {
                  if (generation != null) automotivePlaybackRequestGate.start(AndroidListenTogetherManager.isGuestPlaybackLocked, generation)
+@@ -4539,6 +4568,9 @@ class MusicService :
+             startIndex: Int,
+             startPositionMs: Long,
+         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
++            if (sleepTimerController.isMediaButtonsLocked && !session.isMediaNotificationController(controller)) {
++                return Futures.immediateCancelledFuture()
++            }
+             // Reserve arrival order now. Untrusted controllers must pass queue validation before taking over.
+             val requestGeneration = PlaybackSelections.reserve()
+             return serviceScope.future {
 diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/PlaybackServiceStart.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/PlaybackServiceStart.kt
-index 1b2fe15..cf6a036 100644
+index 1b2fe15..59fb56f 100644
 --- a/androidApp/src/main/kotlin/com/metrolist/android/playback/PlaybackServiceStart.kt
 +++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/PlaybackServiceStart.kt
 @@ -6,8 +6,10 @@ import android.app.Service
@@ -61,7 +113,7 @@ index 1b2fe15..cf6a036 100644
  import androidx.media3.common.Player
  import androidx.media3.session.DefaultMediaNotificationProvider
  import androidx.media3.session.MediaNotification
-@@ -16,6 +18,21 @@ import com.metrolist.android.R
+@@ -16,6 +18,41 @@ import com.metrolist.android.R
  
  internal const val PLAYBACK_NOTIFICATION_CHANNEL_ID = "playback"
  
@@ -74,11 +126,31 @@ index 1b2fe15..cf6a036 100644
 +        KeyEvent.KEYCODE_HEADSETHOOK,
 +        KeyEvent.KEYCODE_MEDIA_NEXT,
 +        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
++        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
++        KeyEvent.KEYCODE_MEDIA_REWIND,
 +        -> true
 +
 +        else -> false
 +    }
 +}
++
++internal fun isLockedPlayerCommand(
++    playerCommand: Int,
++    isPlaying: Boolean,
++): Boolean =
++    when (playerCommand) {
++        Player.COMMAND_PLAY_PAUSE -> !isPlaying
++
++        Player.COMMAND_SEEK_TO_NEXT,
++        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
++        Player.COMMAND_SEEK_TO_PREVIOUS,
++        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
++        Player.COMMAND_SEEK_FORWARD,
++        Player.COMMAND_SEEK_BACK,
++        -> true
++
++        else -> false
++    }
 +
  // Dismissing the paused notification sends a background stop; promoting it would post the notification again.
  internal fun requiresPlaybackForegroundStart(intent: Intent?): Boolean =
@@ -218,7 +290,7 @@ index 225301f..f4b02d9 100644
          }
      }
 diff --git a/shared/src/commonMain/composeResources/values/strings.xml b/shared/src/commonMain/composeResources/values/strings.xml
-index 6d23cd3..b2b4303 100644
+index 6d23cd3..b8a2306 100644
 --- a/shared/src/commonMain/composeResources/values/strings.xml
 +++ b/shared/src/commonMain/composeResources/values/strings.xml
 @@ -359,6 +359,12 @@
@@ -228,7 +300,7 @@ index 6d23cd3..b2b4303 100644
 +    <!-- Translators: Sleep timer option that locks earbud and headset play buttons after the timer expires. -->
 +    <string name="sleep_timer_lock_media_buttons">Lock earbud buttons</string>
 +    <!-- Translators: Description of the sleep timer option "Lock earbud buttons". -->
-+    <string name="sleep_timer_lock_media_buttons_description">Ignore headset taps until you press Play in the app</string>
++    <string name="sleep_timer_lock_media_buttons_description">Ignore headset taps until you press Play on your device</string>
 +    <!-- Translators: Summary shown while the sleep timer is active and earbud buttons will be locked on expiry. -->
 +    <string name="sleep_timer_media_buttons_locked">Earbud buttons will lock when timer ends</string>
      <!-- Translators: Content description of the sleep timer button while the timer stops at the end of the playlist. -->
@@ -248,10 +320,18 @@ index 1927657..5e038dc 100644
  val CastEnabledKey = "castEnabled"
  val CastVolumeStepKey = "castVolumeStep"
 diff --git a/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt b/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
-index 6dd2e45..6494a41 100644
+index 6dd2e45..0d13f06 100644
 --- a/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
 +++ b/shared/src/commonMain/kotlin/com/metrolist/shared/playback/SleepTimerController.kt
-@@ -21,6 +21,9 @@ data class SleepTimerState(
+@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withTimeoutOrNull
+@@ -21,6 +22,9 @@ data class SleepTimerState(
      val finishCurrentSong: Boolean = false,
      val isFadeOutAvailable: Boolean = true,
      val stopAtEndOfPlaylist: Boolean = false,
@@ -261,7 +341,7 @@ index 6dd2e45..6494a41 100644
  )
  
  /**
-@@ -59,6 +62,10 @@ open class SleepTimerController(
+@@ -59,6 +63,10 @@ open class SleepTimerController(
      private val player: SleepTimerPlayer,
      private val elapsedRealtimeMs: () -> Long = defaultElapsedRealtimeMs,
      private val updateIntervalMs: Long = 500L,
@@ -272,7 +352,7 @@ index 6dd2e45..6494a41 100644
  ) {
      companion object {
          private const val FADE_DURATION_MS = 60_000L
-@@ -68,12 +75,27 @@ open class SleepTimerController(
+@@ -68,12 +76,34 @@ open class SleepTimerController(
      private var playlistJob: Job? = null
      private var appliedGain = 1f
      private var fadeDurationMs: Long? = null
@@ -293,15 +373,22 @@ index 6dd2e45..6494a41 100644
 +        get() = _state.value.isMediaButtonsLocked
 +
 +    fun unlockMediaButtons() {
-+        if (!_state.value.isMediaButtonsLocked) return
-+        _state.value = _state.value.copy(isMediaButtonsLocked = false)
-+        onMediaButtonsLockedChanged(false)
++        var changed = false
++        _state.update { current ->
++            if (!current.isMediaButtonsLocked) {
++                current
++            } else {
++                changed = true
++                current.copy(isMediaButtonsLocked = false)
++            }
++        }
++        if (changed) onMediaButtonsLockedChanged(false)
 +    }
 +
      fun setFadeOutAvailable(available: Boolean) {
          _state.value = _state.value.copy(isFadeOutAvailable = available, fadeOut = _state.value.fadeOut && available)
          if (!available) applyGain(1f)
-@@ -88,6 +110,7 @@ open class SleepTimerController(
+@@ -88,6 +118,7 @@ open class SleepTimerController(
          cancel()
          val deadline = elapsedRealtimeMs() + durationMs
          fadeDurationMs = minOf(FADE_DURATION_MS, durationMs)
@@ -309,7 +396,7 @@ index 6dd2e45..6494a41 100644
          _state.value =
              SleepTimerState(
                  true,
-@@ -96,6 +119,9 @@ open class SleepTimerController(
+@@ -96,6 +127,9 @@ open class SleepTimerController(
                  fadeOut = fadeOut && _state.value.isFadeOutAvailable,
                  finishCurrentSong = finishCurrentSong,
                  isFadeOutAvailable = _state.value.isFadeOutAvailable,
@@ -319,7 +406,7 @@ index 6dd2e45..6494a41 100644
              )
          timerJob =
              scope.launch {
-@@ -104,11 +130,15 @@ open class SleepTimerController(
+@@ -104,11 +138,15 @@ open class SleepTimerController(
                      _state.value = _state.value.copy(remainingMs = remainingMs)
                      if (!finishCurrentSong) updateFade(remainingMs)
                      if (remainingMs == 0L) {
@@ -339,7 +426,7 @@ index 6dd2e45..6494a41 100644
                          }
                          break
                      }
-@@ -130,7 +160,8 @@ open class SleepTimerController(
+@@ -130,7 +168,8 @@ open class SleepTimerController(
      fun stopAtEndOfPlaylist(fadeOut: Boolean) {
          cancel()
          if (!player.isAvailable) return
@@ -349,7 +436,7 @@ index 6dd2e45..6494a41 100644
          playlistJob =
              scope.launch {
                  // Songs added or removed while waiting or on the last song move the end, so arm and disarm as the queue changes.
-@@ -146,9 +177,10 @@ open class SleepTimerController(
+@@ -146,9 +185,10 @@ open class SleepTimerController(
                                  fadeOut,
                                  stopAtEndOfPlaylist = true,
                                  cancelTransition = armed == null || key == previousKey,
@@ -361,7 +448,7 @@ index 6dd2e45..6494a41 100644
                          }
                          armed = atEnd
                      }
-@@ -157,7 +189,10 @@ open class SleepTimerController(
+@@ -157,7 +197,10 @@ open class SleepTimerController(
              }
      }
  
@@ -373,7 +460,7 @@ index 6dd2e45..6494a41 100644
          resetTimer()
          _state.value =
              SleepTimerState(
-@@ -165,23 +200,36 @@ open class SleepTimerController(
+@@ -165,23 +208,36 @@ open class SleepTimerController(
                  fadeOut = fadeOut && _state.value.isFadeOutAvailable,
                  isFadeOutAvailable = _state.value.isFadeOutAvailable,
                  stopAtEndOfPlaylist = true,
@@ -412,7 +499,7 @@ index 6dd2e45..6494a41 100644
          val remainingMs = currentTrackRemainingMs()
          fadeDurationMs = remainingMs?.coerceIn(1L, FADE_DURATION_MS)
          player.pauseAtEndOfMediaItems = true
-@@ -194,6 +242,9 @@ open class SleepTimerController(
+@@ -194,6 +250,9 @@ open class SleepTimerController(
                  fadeOut && _state.value.isFadeOutAvailable,
                  isFadeOutAvailable = _state.value.isFadeOutAvailable,
                  stopAtEndOfPlaylist = stopAtEndOfPlaylist,
@@ -422,7 +509,7 @@ index 6dd2e45..6494a41 100644
              )
          timerJob =
              scope.launch {
-@@ -206,16 +257,38 @@ open class SleepTimerController(
+@@ -206,16 +265,38 @@ open class SleepTimerController(
      }
  
      fun cancel() {
